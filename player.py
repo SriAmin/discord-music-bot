@@ -62,6 +62,11 @@ class Player:
     def full(self) -> bool:
         return len(self.queue) >= MAX_QUEUE_SIZE
 
+    @property
+    def queued_duration(self) -> int:
+        """Total seconds of the upcoming tracks (not the current one)."""
+        return sum(t.duration for t in self.queue)
+
     # --- connection ----------------------------------------------------------
     async def connect(self, channel: discord.VoiceChannel) -> None:
         existing = channel.guild.voice_client
@@ -102,9 +107,17 @@ class Player:
 
     def skip(self) -> Track | None:
         skipped = self.current
+        if skipped:
+            skipped.skipped = True  # covers a track that is still loading
         if self.voice and (self.voice.is_playing() or self.voice.is_paused()):
             self.voice.stop()  # fires the after-callback -> loop moves on
         return skipped
+
+    def clear(self) -> int:
+        """Drop all upcoming tracks. Returns how many were removed."""
+        count = len(self.queue)
+        self.queue.clear()
+        return count
 
     # --- playback loop ---------------------------------------------------------
     async def _run(self) -> None:
@@ -127,6 +140,8 @@ class Player:
                 return
             try:
                 stream_url = await ytdl.get_stream_url(track.webpage_url)
+                if track.skipped:
+                    continue
                 source = discord.FFmpegPCMAudio(
                     stream_url,
                     before_options=FFMPEG_BEFORE_OPTIONS,

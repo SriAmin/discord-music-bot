@@ -11,6 +11,7 @@ from player import MAX_QUEUE_SIZE, Player, format_duration, track_embed
 
 log = logging.getLogger(__name__)
 QUEUE_PAGE_SIZE = 10
+QUEUE_VIEW_TIMEOUT_SECONDS = 3 * 60
 
 
 async def _fail_deferred(interaction: discord.Interaction, message: str) -> None:
@@ -26,6 +27,75 @@ async def _fail_deferred(interaction: discord.Interaction, message: str) -> None
 def _user_channel(interaction: discord.Interaction) -> discord.VoiceChannel | None:
     voice = getattr(interaction.user, "voice", None)
     return voice.channel if voice else None
+
+
+def _queue_page(player: Player, page: int) -> tuple[discord.Embed, int, int]:
+    """Build one page of the live queue. Returns (embed, page, page count).
+
+    Pages count from 0; an out-of-range page is clamped.
+    """
+    upcoming = list(player.queue)
+    pages = max(1, -(-len(upcoming) // QUEUE_PAGE_SIZE))
+    page = max(0, min(page, pages - 1))
+    lines = []
+    if player.current:
+        t = player.current
+        lines.append(f"**Now playing:** [{t.title}]({t.webpage_url}) "
+                     f"`{format_duration(t.duration)}`")
+    start = page * QUEUE_PAGE_SIZE
+    for i, t in enumerate(upcoming[start:start + QUEUE_PAGE_SIZE], start=start + 1):
+        lines.append(f"`{i}.` [{t.title}]({t.webpage_url}) "
+                     f"`{format_duration(t.duration)}` — {t.requested_by}")
+    embed = discord.Embed(title="Queue",
+                          description="\n".join(lines) or "The queue is empty.",
+                          color=discord.Color.blurple())
+    noun = "track" if len(upcoming) == 1 else "tracks"
+    embed.set_footer(text=f"Page {page + 1}/{pages} · {len(upcoming)} {noun} · "
+                          f"{format_duration(player.queued_duration)} total")
+    return embed, page, pages
+
+
+class QueueView(discord.ui.View):
+    """Previous/Next buttons under /queue. Anyone may click them."""
+
+    def __init__(self, player: Player, interaction: discord.Interaction) -> None:
+        super().__init__(timeout=QUEUE_VIEW_TIMEOUT_SECONDS)
+        self.player = player
+        self.page = 0
+        # Latest interaction: its token is what lets us edit the message later.
+        self.interaction = interaction
+
+    def update_buttons(self, pages: int) -> None:
+        self.previous_page.disabled = self.page <= 0
+        self.next_page.disabled = self.page >= pages - 1
+
+    async def _show(self, interaction: discord.Interaction, page: int) -> None:
+        self.interaction = interaction
+        embed, self.page, pages = _queue_page(self.player, page)
+        if pages == 1:  # the queue shrank: buttons are no longer needed
+            self.stop()
+            await interaction.response.edit_message(embed=embed, view=None)
+            return
+        self.update_buttons(pages)
+        await interaction.response.edit_message(embed=embed, view=self)
+
+    @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary)
+    async def previous_page(self, interaction: discord.Interaction,
+                            button: discord.ui.Button) -> None:
+        await self._show(interaction, self.page - 1)
+
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.secondary)
+    async def next_page(self, interaction: discord.Interaction,
+                        button: discord.ui.Button) -> None:
+        await self._show(interaction, self.page + 1)
+
+    async def on_timeout(self) -> None:
+        for item in self.children:
+            item.disabled = True
+        try:
+            await self.interaction.edit_original_response(view=self)
+        except discord.HTTPException:
+            log.debug("Couldn't disable queue buttons", exc_info=True)
 
 
 @app_commands.guild_only()
@@ -47,6 +117,19 @@ class Music(commands.Cog):
                 "You need to be in my voice channel to do that.", ephemeral=True)
             return False
         return True
+
+    async def _skip_current(self, interaction: discord.Interaction) -> None:
+        """Shared by /skip and /next."""
+        if not await self._require_same_channel(interaction):
+            return
+        skipped = self.player.skip()
+        if skipped is None:
+            await interaction.response.send_message("Nothing is playing.", ephemeral=True)
+            return
+        queue = self.player.queue
+        then = f"now playing **{queue[0].title}**" if queue else "queue is empty"
+        await interaction.response.send_message(
+            f"⏭️ Skipped **{skipped.title}** — {then}")
 
     # --- commands ------------------------------------------------------------
     @app_commands.command(name="play", description="Play a YouTube URL or search text")
@@ -102,13 +185,23 @@ class Music(commands.Cog):
 
     @app_commands.command(name="skip", description="Skip the current track")
     async def skip(self, interaction: discord.Interaction) -> None:
+        await self._skip_current(interaction)
+
+    @app_commands.command(name="next", description="Go to the next track in the queue")
+    async def next_track(self, interaction: discord.Interaction) -> None:
+        await self._skip_current(interaction)
+
+    @app_commands.command(name="clear", description="Remove all upcoming tracks")
+    async def clear(self, interaction: discord.Interaction) -> None:
         if not await self._require_same_channel(interaction):
             return
-        skipped = self.player.skip()
-        if skipped is None:
-            await interaction.response.send_message("Nothing is playing.", ephemeral=True)
+        count = self.player.clear()
+        if not count:
+            await interaction.response.send_message(
+                "Queue is already empty.", ephemeral=True)
             return
-        await interaction.response.send_message(f"⏭️ Skipped **{skipped.title}**")
+        noun = "track" if count == 1 else "tracks"
+        await interaction.response.send_message(f"🗑️ Cleared {count} {noun}")
 
     @app_commands.command(name="pause", description="Pause playback")
     async def pause(self, interaction: discord.Interaction) -> None:
@@ -147,19 +240,13 @@ class Music(commands.Cog):
         if not p.busy:
             await interaction.response.send_message("The queue is empty.", ephemeral=True)
             return
-        lines = []
-        if p.current:
-            lines.append(f"**Now playing:** [{p.current.title}]({p.current.webpage_url}) "
-                         f"`{format_duration(p.current.duration)}`")
-        upcoming = list(p.queue)
-        for i, t in enumerate(upcoming[:QUEUE_PAGE_SIZE], start=1):
-            lines.append(f"`{i}.` [{t.title}]({t.webpage_url}) "
-                         f"`{format_duration(t.duration)}` — {t.requested_by}")
-        if len(upcoming) > QUEUE_PAGE_SIZE:
-            lines.append(f"…and {len(upcoming) - QUEUE_PAGE_SIZE} more")
-        embed = discord.Embed(title="Queue", description="\n".join(lines),
-                              color=discord.Color.blurple())
-        await interaction.response.send_message(embed=embed)
+        embed, _, pages = _queue_page(p, 0)
+        if pages == 1:
+            await interaction.response.send_message(embed=embed)
+            return
+        view = QueueView(p, interaction)
+        view.update_buttons(pages)
+        await interaction.response.send_message(embed=embed, view=view)
 
     @app_commands.command(name="nowplaying", description="Show the current track")
     async def nowplaying(self, interaction: discord.Interaction) -> None:

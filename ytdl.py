@@ -56,6 +56,7 @@ class Track:
     thumbnail: str | None
     requested_by: str = ""
     announced: bool = False  # True if /play already showed this track
+    skipped: bool = False  # skipped before playback started
 
 
 def _extract(target: str) -> dict:
