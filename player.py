@@ -1,4 +1,4 @@
-"""The single global player: queue, playback loop and the leave timers."""
+"""One server's player: queue, playback loop and the leave timers."""
 import asyncio
 import logging
 from collections import deque

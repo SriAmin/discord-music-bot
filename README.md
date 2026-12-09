@@ -2,7 +2,7 @@
 
 A small, self-hosted Discord bot that plays audio from YouTube in a voice channel, with a shared queue. Everything is done with slash commands.
 
-It's built to run for **one Discord server** at a time.
+It can run in several Discord servers at once. Each server has its own queue.
 
 ## Commands
 
@@ -91,11 +91,10 @@ pip install -r requirements.txt
 
 ### 4. Configure the bot
 
-Find someone in the server and ask them to get the tokens below, then replace the `.env` with the contents below:
+Find someone in the server and ask them to get the token below, then replace the `.env` with the contents below:
 
 ```
 DISCORD_TOKEN=[YOUR_DISCORD_TOKEN]
-GUILD_ID=[YOUR_GUILD_ID]
 ```
 
 ### 5. Run it
@@ -112,7 +111,7 @@ When the log shows `Logged in as ...`, type `/` in your server to see the comman
 
 | Problem | What to try |
 | --- | --- |
-| Slash commands don't appear | Check that `GUILD_ID` matches your server and the bot was invited with the link above, then restart the bot and Discord. |
+| Slash commands don't appear | Check that the bot was invited with the `bot` and `applications.commands` scopes, then restart the bot and Discord. |
 | "YouTube lookup failed" | The video may be private or age-restricted. Otherwise update yt-dlp with `pip install -U yt-dlp` and restart. YouTube changes often. |
 | Lookups still fail after updating | Recent yt-dlp versions may need a JavaScript runtime. Install [Deno](https://deno.com), run `pip install -U "yt-dlp[default]"` and restart. |
 | "Couldn't play ... (is ffmpeg installed?)" | Run `ffmpeg -version` to confirm FFmpeg is on your `PATH`. |

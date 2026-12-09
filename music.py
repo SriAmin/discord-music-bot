@@ -98,21 +98,27 @@ class QueueView(discord.ui.View):
             log.debug("Couldn't disable queue buttons", exc_info=True)
 
 
-@app_commands.guild_only()
 class Music(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        self.player = Player()
+        self.players: dict[int, Player] = {}  # one per server, keyed by guild ID
 
     # --- helpers -------------------------------------------------------------
+    def _player(self, guild_id: int) -> Player:
+        """This server's player, created on first use."""
+        if guild_id not in self.players:
+            self.players[guild_id] = Player()
+        return self.players[guild_id]
+
     async def _require_same_channel(self, interaction: discord.Interaction) -> bool:
         """Controls only work from inside the bot's voice channel."""
-        if not self.player.connected:
+        player = self._player(interaction.guild_id)
+        if not player.connected:
             await interaction.response.send_message(
                 "I'm not in a voice channel.", ephemeral=True)
             return False
         channel = _user_channel(interaction)
-        if channel is None or channel.id != self.player.voice.channel.id:
+        if channel is None or channel.id != player.voice.channel.id:
             await interaction.response.send_message(
                 "You need to be in my voice channel to do that.", ephemeral=True)
             return False
@@ -122,11 +128,12 @@ class Music(commands.Cog):
         """Shared by /skip and /next."""
         if not await self._require_same_channel(interaction):
             return
-        skipped = self.player.skip()
+        player = self._player(interaction.guild_id)
+        skipped = player.skip()
         if skipped is None:
             await interaction.response.send_message("Nothing is playing.", ephemeral=True)
             return
-        queue = self.player.queue
+        queue = player.queue
         then = f"now playing **{queue[0].title}**" if queue else "queue is empty"
         await interaction.response.send_message(
             f"⏭️ Skipped **{skipped.title}** — {then}")
@@ -140,7 +147,7 @@ class Music(commands.Cog):
             await interaction.response.send_message(
                 "Join a voice channel first.", ephemeral=True)
             return
-        p = self.player
+        p = self._player(interaction.guild_id)
         if p.connected and p.voice.channel.id != channel.id and p.busy:
             await interaction.response.send_message(
                 f"I'm already playing in {p.voice.channel.mention}.", ephemeral=True)
@@ -195,7 +202,7 @@ class Music(commands.Cog):
     async def clear(self, interaction: discord.Interaction) -> None:
         if not await self._require_same_channel(interaction):
             return
-        count = self.player.clear()
+        count = self._player(interaction.guild_id).clear()
         if not count:
             await interaction.response.send_message(
                 "Queue is already empty.", ephemeral=True)
@@ -207,7 +214,7 @@ class Music(commands.Cog):
     async def pause(self, interaction: discord.Interaction) -> None:
         if not await self._require_same_channel(interaction):
             return
-        voice = self.player.voice
+        voice = self._player(interaction.guild_id).voice
         if voice.is_paused():
             await interaction.response.send_message("Already paused.", ephemeral=True)
         elif not voice.is_playing():
@@ -220,7 +227,7 @@ class Music(commands.Cog):
     async def resume(self, interaction: discord.Interaction) -> None:
         if not await self._require_same_channel(interaction):
             return
-        voice = self.player.voice
+        voice = self._player(interaction.guild_id).voice
         if not voice.is_paused():
             await interaction.response.send_message("Nothing is paused.", ephemeral=True)
         else:
@@ -231,12 +238,12 @@ class Music(commands.Cog):
     async def stop(self, interaction: discord.Interaction) -> None:
         if not await self._require_same_channel(interaction):
             return
-        await self.player.leave()
+        await self._player(interaction.guild_id).leave()
         await interaction.response.send_message("⏹️ Stopped and cleared the queue.")
 
     @app_commands.command(name="queue", description="Show upcoming tracks")
     async def queue(self, interaction: discord.Interaction) -> None:
-        p = self.player
+        p = self._player(interaction.guild_id)
         if not p.busy:
             await interaction.response.send_message("The queue is empty.", ephemeral=True)
             return
@@ -250,18 +257,22 @@ class Music(commands.Cog):
 
     @app_commands.command(name="nowplaying", description="Show the current track")
     async def nowplaying(self, interaction: discord.Interaction) -> None:
-        if self.player.current is None:
+        player = self._player(interaction.guild_id)
+        if player.current is None:
             await interaction.response.send_message("Nothing is playing.", ephemeral=True)
             return
         await interaction.response.send_message(
-            embed=track_embed(self.player.current, "🎶 Now playing"))
+            embed=track_embed(player.current, "🎶 Now playing"))
 
     # --- events --------------------------------------------------------------
     @commands.Cog.listener()
     async def on_voice_state_update(self, member: discord.Member,
                                     before: discord.VoiceState,
                                     after: discord.VoiceState) -> None:
-        if member.id == self.bot.user.id and after.channel is None:
-            await self.player.leave()  # kicked / disconnected externally
+        player = self.players.get(member.guild.id)
+        if player is None:
             return
-        self.player.check_alone()
+        if member.id == self.bot.user.id and after.channel is None:
+            await player.leave()  # kicked / disconnected externally
+            return
+        player.check_alone()

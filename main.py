@@ -2,6 +2,7 @@ import logging
 import os
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
 
@@ -20,7 +21,6 @@ logging.basicConfig(
 logging.getLogger("discord.voice_state").setLevel(logging.WARNING)
 logging.getLogger("discord.player").setLevel(logging.WARNING)
 TOKEN = os.environ["DISCORD_TOKEN"]
-GUILD = discord.Object(id=int(os.environ["GUILD_ID"]))
 
 # discord.py needs libopus for voice; macOS/Homebrew isn't always auto-found.
 if not discord.opus.is_loaded():
@@ -36,16 +36,32 @@ class MusicBot(commands.Bot):
     def __init__(self) -> None:
         # No message-content intent needed: everything is slash commands.
         super().__init__(command_prefix=commands.when_mentioned,
-                         intents=discord.Intents.default())
+                         intents=discord.Intents.default(),
+                         # Slash commands work in servers only, never in DMs.
+                         allowed_contexts=app_commands.AppCommandContext(guild=True))
+        self._removed_server_commands = False
 
     async def setup_hook(self) -> None:
         await self.add_cog(Music(self))
-        # Register only to our one server: updates show up instantly.
-        self.tree.copy_global_to(guild=GUILD)
-        await self.tree.sync(guild=GUILD)
+        # Register globally, so the commands work in every server we're in.
+        await self.tree.sync()
 
     async def on_ready(self) -> None:
         logging.getLogger("main").info("Logged in as %s", self.user)
+        if not self._removed_server_commands:  # on_ready can fire again
+            self._removed_server_commands = True
+            await self._remove_server_commands()
+
+    async def _remove_server_commands(self) -> None:
+        """Delete old per-server registrations, which would show up twice."""
+        for guild in self.guilds:
+            try:
+                if await self.tree.fetch_commands(guild=guild):
+                    # Our local tree has nothing per-server, so this empties it.
+                    await self.tree.sync(guild=guild)
+            except discord.HTTPException:
+                logging.getLogger("main").warning(
+                    "Couldn't remove old commands in %s", guild, exc_info=True)
 
 
 if __name__ == "__main__":
